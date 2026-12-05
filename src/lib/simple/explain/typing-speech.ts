@@ -72,7 +72,6 @@ export interface LowPronunciationAnalysis {
   scorePct: number;
   unrecognisedWords: string[];
   audioText: string;
-  guidanceLine: string;
 }
 
 function normalizeSpokenToken(raw: string): string {
@@ -91,18 +90,10 @@ export function analyzeLowPronunciation(input: {
 }): LowPronunciationAnalysis {
   const threshold = input.threshold ?? 80;
   const expectedWords = Array.from(
-    new Set(
-      input.expectedText
-        .split(/\s+/)
-        .map(normalizeSpokenToken)
-        .filter(Boolean),
-    ),
+    new Set(input.expectedText.split(/\s+/).map(normalizeSpokenToken).filter(Boolean)),
   );
   const spokenSet = new Set(
-    input.transcript
-      .split(/\s+/)
-      .map(normalizeSpokenToken)
-      .filter(Boolean),
+    input.transcript.split(/\s+/).map(normalizeSpokenToken).filter(Boolean),
   );
 
   const unrecognisedWords = expectedWords.filter((w) => !spokenSet.has(w));
@@ -111,15 +102,11 @@ export function analyzeLowPronunciation(input: {
   return {
     isLowScore,
     scorePct: input.scorePct,
-    unrecognisedWords: isLowScore && unrecognisedWords.length === 0 ? expectedWords : unrecognisedWords,
+    unrecognisedWords:
+      isLowScore && unrecognisedWords.length === 0 ? expectedWords : unrecognisedWords,
     audioText:
       unrecognisedWords.length > 0 && unrecognisedWords.length <= 4
         ? unrecognisedWords.join(", ")
         : input.expectedText,
-    guidanceLine: isLowScore
-      ? unrecognisedWords.length > 0
-        ? `Unrecognised words: ${unrecognisedWords.join(", ")}. Listen to the correct audio and try again.`
-        : "Some sounds were unclear. Listen to the correct audio and repeat clearly."
-      : "",
   };
 }

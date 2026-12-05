@@ -10,7 +10,7 @@ import {
   type MouseEvent as ReactMouseEvent,
   type PointerEvent as ReactPointerEvent,
 } from "react";
-import { Check, RefreshCw, Volume2 } from "lucide-react";
+import { Check, RefreshCw } from "lucide-react";
 import type { MyWordRecord, OxfordWord, StoryPart, Word350Entry } from "@/lib/simple/schemas";
 import { audioManager } from "@/lib/simple/audio/audio-manager";
 import { resolveDisplayArabic } from "@/lib/simple/arabic";
@@ -23,11 +23,23 @@ import {
   resolveWordSynonyms,
   splitHighlightedWordSegments,
 } from "@/lib/simple/synonyms";
+import {
+  computeOutlineLayout,
+  estimate22pxMediumWidth,
+  STEP4_HORIZONTAL_PADDING_PX,
+  STEP4_LINE_HEIGHT_PX,
+  STEP4_PCT_UNDER_RESERVE_PX,
+  type OutlineLayoutResult,
+} from "@/lib/simple/step4-outline";
 import { createMyWordRecord } from "@/lib/simple/word-bank";
 import { flushActivityQueueSync, logActivity } from "@/lib/simple/activity/logger";
 import { acquireSessionTimerMediaHold } from "@/lib/simple/session-timer";
 import { SPEECH_SILENCE_MS, useSpeechRecognition } from "@/lib/simple/useSpeechRecognition";
-import { resolveIsReducedMotion } from "@/lib/simple/motion";
+import {
+  REDUCED_MOTION_FADE_MS,
+  resolveIsReducedMotion,
+  useEffectiveReducedMotion,
+} from "@/lib/simple/motion";
 import { useSimpleStoreActions, useSimpleStoreSelector } from "@/lib/simple/store/useSimpleStore";
 import { useRegisterSessionFooter } from "@/components/simple/SessionWorkspaceContext";
 import { InlineTextTypist } from "@/components/simple/stage/InlineTextTypist";
@@ -35,8 +47,32 @@ import { InlineTextTypist } from "@/components/simple/stage/InlineTextTypist";
 const BASE_ROW_HEIGHT_PX = 46;
 const DOUBLE_TAP_WINDOW_MS = 320;
 const OUTLINE_FALLBACK_WIDTH_PX = 460;
+const OUTLINE_FALLBACK_RIGHT_LIMIT_PX = 820;
+const OUTLINE_FALLBACK_FREE_VERTICAL_PX = 460;
+const OUTLINE_GROW_DURATION_MS = 280;
+const OUTLINE_RETURN_DURATION_MS = 240;
 const SWITCH_AND_EXIT_DURATION_MS = 220;
-const REDUCED_MOTION_FADE_MS = 150;
+
+interface TrackedOutlineLayout extends OutlineLayoutResult {
+  sourceTranscript: string;
+}
+
+function isSameOutlineLayout(a: TrackedOutlineLayout, b: TrackedOutlineLayout): boolean {
+  return (
+    a.sourceTranscript === b.sourceTranscript &&
+    a.widthPx === b.widthPx &&
+    a.heightPx === b.heightPx &&
+    a.lineCount === b.lineCount &&
+    a.maxLines === b.maxLines &&
+    a.extraHeightPx === b.extraHeightPx &&
+    a.radiusPx === b.radiusPx &&
+    a.pctPosition === b.pctPosition &&
+    a.pctUnderReservePx === b.pctUnderReservePx &&
+    a.displacementBelowPx === b.displacementBelowPx &&
+    a.visibleTranscript === b.visibleTranscript &&
+    a.truncated === b.truncated
+  );
+}
 
 type PracticeTarget = { kind: "word" } | { kind: "sentence"; index: number };
 type MicPhase = "idle" | "choosing" | "selected" | "switching" | "exiting";
@@ -333,16 +369,14 @@ function WordPracticeView({
   const [selectionNonce, setSelectionNonce] = useState(0);
   const [capturedTranscript, setCapturedTranscript] = useState("");
   const [matchPct, setMatchPct] = useState<number | null>(null);
-  const [lastScoredText, setLastScoredText] = useState("");
   const [typeMatched, setTypeMatched] = useState(false);
   const [showWordArabic, setShowWordArabic] = useState(false);
   const [swappedSentences, setSwappedSentences] = useState<Record<number, boolean>>({});
   const [wordExitFadeActive, setWordExitFadeActive] = useState(false);
 
-  // Layout measurements for outline width & wrapped row height
-  const [zoneWidth, setZoneWidth] = useState(0);
-  const [maxSentenceWidth, setMaxSentenceWidth] = useState(0);
+  // Layout measurements for elastic outline width/height, wrapped rows & footer safety
   const [slotHeight, setSlotHeight] = useState(BASE_ROW_HEIGHT_PX);
+  const [domReducedMotion, setDomReducedMotion] = useState(false);
 
   const columnRef = useRef<HTMLDivElement | null>(null);
   const sayItRef = useRef<HTMLButtonElement | null>(null);
@@ -350,10 +384,24 @@ function WordPracticeView({
   const sentencesZoneRef = useRef<HTMLDivElement | null>(null);
   const sentenceRefs = useRef<Array<HTMLButtonElement | null>>([]);
   const outlineRef = useRef<HTMLDivElement | null>(null);
-  const lowFeedbackRef = useRef<HTMLDivElement | null>(null);
+  const bottomRowRef = useRef<HTMLDivElement | null>(null);
+  const textMeasureSpanRef = useRef<HTMLSpanElement | null>(null);
+  const measureCanvasCtxRef = useRef<CanvasRenderingContext2D | null | undefined>(undefined);
+  const measureRafRef = useRef<number | null>(null);
   const silenceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const transitionTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const mountedRef = useRef(true);
+
+  const monotonicWidthRef = useRef(0);
+  const monotonicLinesRef = useRef(1);
+  const appliedDisplacementRef = useRef(0);
+  const staticMetricsRef = useRef({
+    initialWidthPx: OUTLINE_FALLBACK_WIDTH_PX,
+    maxWidthPx: OUTLINE_FALLBACK_RIGHT_LIMIT_PX + 14,
+    baseRowHeightPx: BASE_ROW_HEIGHT_PX,
+    rightEdgeLimitPx: OUTLINE_FALLBACK_RIGHT_LIMIT_PX,
+    freeVerticalSpacePx: OUTLINE_FALLBACK_FREE_VERTICAL_PX,
+  });
 
   // Double-tap tracking for touch devices
   const lastTouchTapRef = useRef<{ key: string; time: number } | null>(null);
@@ -361,6 +409,8 @@ function WordPracticeView({
 
   const { recordMistake } = useSimpleStoreActions();
   const motionSetting = useSimpleStoreSelector((s) => s.settings.motion);
+  const hookReducedMotion = useEffectiveReducedMotion(motionSetting, columnRef);
+  const isReducedMotion = hookReducedMotion || domReducedMotion;
 
   const speech = useSpeechRecognition({
     continuous: true,
@@ -380,6 +430,10 @@ function WordPracticeView({
     });
   }, [motionSetting]);
 
+  useLayoutEffect(() => {
+    setDomReducedMotion(isReducedMotionActive());
+  }, [isReducedMotionActive]);
+
   const clearSilenceTimer = useCallback(() => {
     if (silenceTimerRef.current !== null) {
       clearTimeout(silenceTimerRef.current);
@@ -394,23 +448,85 @@ function WordPracticeView({
     }
   }, []);
 
+  const cancelMeasureRaf = useCallback(() => {
+    if (measureRafRef.current !== null && typeof cancelAnimationFrame === "function") {
+      cancelAnimationFrame(measureRafRef.current);
+      measureRafRef.current = null;
+    }
+  }, []);
+
+  const createInitialOutlineLayout = useCallback(
+    (
+      initialW = OUTLINE_FALLBACK_WIDTH_PX,
+      maxW = OUTLINE_FALLBACK_RIGHT_LIMIT_PX + 14,
+      baseRowH = BASE_ROW_HEIGHT_PX,
+      rightLimit = OUTLINE_FALLBACK_RIGHT_LIMIT_PX,
+      freeVertical = OUTLINE_FALLBACK_FREE_VERTICAL_PX,
+    ): TrackedOutlineLayout => {
+      const base = computeOutlineLayout({
+        transcript: "",
+        initialWidthPx: initialW,
+        maxWidthPx: maxW,
+        baseRowHeightPx: baseRowH,
+        lineHeightPx: STEP4_LINE_HEIGHT_PX,
+        horizontalPaddingPx: STEP4_HORIZONTAL_PADDING_PX,
+        freeVerticalSpacePx: freeVertical,
+        prevWidthPx: 0,
+        prevLines: 1,
+        rightEdgeLimitPx: rightLimit,
+        pctUnderReservePx: STEP4_PCT_UNDER_RESERVE_PX,
+        measureTextWidth: estimate22pxMediumWidth,
+      });
+      return { ...base, sourceTranscript: "" };
+    },
+    [],
+  );
+
+  const [outlineLayout, setOutlineLayout] = useState<TrackedOutlineLayout>(() =>
+    createInitialOutlineLayout(),
+  );
+
+  const resetElasticOutline = useCallback(() => {
+    monotonicWidthRef.current = 0;
+    monotonicLinesRef.current = 1;
+    appliedDisplacementRef.current = 0;
+    const m = staticMetricsRef.current;
+    const next = computeOutlineLayout({
+      transcript: "",
+      initialWidthPx: m.initialWidthPx,
+      maxWidthPx: m.maxWidthPx,
+      baseRowHeightPx: m.baseRowHeightPx,
+      lineHeightPx: STEP4_LINE_HEIGHT_PX,
+      horizontalPaddingPx: STEP4_HORIZONTAL_PADDING_PX,
+      freeVerticalSpacePx: m.freeVerticalSpacePx,
+      prevWidthPx: 0,
+      prevLines: 1,
+      rightEdgeLimitPx: m.rightEdgeLimitPx,
+      pctUnderReservePx: STEP4_PCT_UNDER_RESERVE_PX,
+      measureTextWidth: estimate22pxMediumWidth,
+    });
+    const tracked: TrackedOutlineLayout = { ...next, sourceTranscript: "" };
+    setOutlineLayout((prev) => (isSameOutlineLayout(prev, tracked) ? prev : tracked));
+  }, []);
+
   // Mic mode counts as active session time so waiting in mic mode never triggers idle pause
   useEffect(() => {
     if (!micActive) return;
     return acquireSessionTimerMediaHold();
   }, [micActive]);
 
-  // Cancel timers & recognition cleanly on unmount (0 leaked timers/listeners)
+  // Cancel timers, rAF, & recognition cleanly on unmount (0 leaked timers/rAF/listeners)
   useEffect(() => {
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
+      cancelMeasureRaf();
       clearSilenceTimer();
       clearTransitionTimer();
       speech.stop();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [clearSilenceTimer, clearTransitionTimer]);
+  }, [cancelMeasureRaf, clearSilenceTimer, clearTransitionTimer]);
 
   // If AR is turned off in header, reset any active Arabic reveal
   useEffect(() => {
@@ -420,12 +536,21 @@ function WordPracticeView({
     }
   }, [showArabic]);
 
-  // Measure sentence box sizes cleanly when viewport or content changes
-  const recomputeMeasurements = useCallback(() => {
+  // Measure once per frame (rAF) -> compute outline layout -> write once per frame
+  const runOutlineMeasureFrame = useCallback(() => {
+    if (!mountedRef.current) return;
     const zoneEl = sentencesZoneRef.current;
     if (!zoneEl) return;
+
+    // 1. Single DOM Read Phase
     const zRect = zoneEl.getBoundingClientRect();
     const zW = Math.round(zRect.width);
+    const sayItRect = sayItRef.current?.getBoundingClientRect();
+    const columnRect = columnRef.current?.getBoundingClientRect();
+    const bottomRowRect = bottomRowRef.current?.getBoundingClientRect();
+    const footerEl = columnRef.current?.closest(".dh-stage-root")?.querySelector("footer");
+    const footerRect = footerEl ? footerEl.getBoundingClientRect() : null;
+
     let maxW = 0;
     let maxH = BASE_ROW_HEIGHT_PX;
     for (let i = 0; i < examples.length; i++) {
@@ -435,23 +560,148 @@ function WordPracticeView({
       if (rect.width > maxW) maxW = Math.ceil(rect.width);
       if (rect.height + 6 > maxH) maxH = Math.ceil(rect.height) + 6;
     }
-    setZoneWidth(zW);
-    setMaxSentenceWidth(maxW);
-    setSlotHeight(Math.max(BASE_ROW_HEIGHT_PX, maxH));
-  }, [examples.length]);
+    const nextSlotHeight = Math.max(BASE_ROW_HEIGHT_PX, maxH);
+
+    const hasRealWidth = zW > 0;
+    const rightEdgeLimitPx = hasRealWidth
+      ? sayItRect && sayItRect.width > 0
+        ? Math.max(zW, Math.round(sayItRect.right - zRect.left))
+        : zW
+      : OUTLINE_FALLBACK_RIGHT_LIMIT_PX;
+    const maxOutlineWidthPx = rightEdgeLimitPx + 14;
+    const initialOutlineWidthPx = hasRealWidth
+      ? Math.min(
+          maxOutlineWidthPx,
+          Math.max(220, maxW > 0 ? maxW + STEP4_HORIZONTAL_PADDING_PX : OUTLINE_FALLBACK_WIDTH_PX),
+        )
+      : OUTLINE_FALLBACK_WIDTH_PX;
+
+    let freeVerticalSpacePx = OUTLINE_FALLBACK_FREE_VERTICAL_PX;
+    if (columnRect && columnRect.height > 0 && bottomRowRect && bottomRowRect.height > 0) {
+      const bottomCeiling = footerRect
+        ? Math.min(columnRect.bottom, footerRect.top - 8)
+        : columnRect.bottom - 8;
+      const restingBottomRowBottom = bottomRowRect.bottom - appliedDisplacementRef.current;
+      freeVerticalSpacePx = Math.max(0, Math.floor(bottomCeiling - restingBottomRowBottom));
+    }
+
+    staticMetricsRef.current = {
+      initialWidthPx: initialOutlineWidthPx,
+      maxWidthPx: maxOutlineWidthPx,
+      baseRowHeightPx: nextSlotHeight,
+      rightEdgeLimitPx,
+      freeVerticalSpacePx,
+    };
+
+    const spanWidthPx = textMeasureSpanRef.current
+      ? Math.ceil(textMeasureSpanRef.current.getBoundingClientRect().width)
+      : 0;
+
+    // Lazy cached Canvas 2D context for sub-millisecond word-level measurement (skip in jsdom)
+    if (measureCanvasCtxRef.current === undefined && typeof document !== "undefined") {
+      const isJsdom = typeof navigator !== "undefined" && /jsdom/i.test(navigator.userAgent);
+      if (isJsdom) {
+        measureCanvasCtxRef.current = null;
+      } else {
+        try {
+          const canvas = document.createElement("canvas");
+          const ctx = canvas.getContext("2d");
+          if (ctx) {
+            const sampleEl = textMeasureSpanRef.current ?? zoneEl;
+            const computed =
+              typeof window !== "undefined" && typeof window.getComputedStyle === "function"
+                ? window.getComputedStyle(sampleEl)
+                : null;
+            const fontFamily = computed?.fontFamily || "Inter, system-ui, sans-serif";
+            ctx.font = `500 22px ${fontFamily}`;
+          }
+          measureCanvasCtxRef.current = ctx ?? null;
+        } catch {
+          measureCanvasCtxRef.current = null;
+        }
+      }
+    }
+
+    const canvasCtx = measureCanvasCtxRef.current;
+    const normalizedTranscript = capturedTranscript.replace(/\s+/g, " ").trim();
+    const rawCanvasFullW =
+      canvasCtx && normalizedTranscript ? canvasCtx.measureText(normalizedTranscript).width : 0;
+    const spanToCanvasScale =
+      spanWidthPx > 0 && rawCanvasFullW > 0 ? spanWidthPx / rawCanvasFullW : 1;
+    const estFullW = normalizedTranscript ? estimate22pxMediumWidth(normalizedTranscript) : 0;
+    const spanToEstScale = spanWidthPx > 0 && estFullW > 0 ? spanWidthPx / estFullW : 1;
+
+    const measureTextWidth = (sample: string): number => {
+      if (!sample) return 0;
+      if (canvasCtx && rawCanvasFullW > 0) {
+        const cw = canvasCtx.measureText(sample).width;
+        if (cw > 0) return Math.ceil(cw * spanToCanvasScale);
+      }
+      if (spanWidthPx > 0 && normalizedTranscript) {
+        if (sample === normalizedTranscript) return spanWidthPx;
+        return Math.ceil(estimate22pxMediumWidth(sample) * spanToEstScale);
+      }
+      return estimate22pxMediumWidth(sample);
+    };
+
+    const computed = computeOutlineLayout({
+      transcript: capturedTranscript,
+      initialWidthPx: initialOutlineWidthPx,
+      maxWidthPx: maxOutlineWidthPx,
+      baseRowHeightPx: nextSlotHeight,
+      lineHeightPx: STEP4_LINE_HEIGHT_PX,
+      horizontalPaddingPx: STEP4_HORIZONTAL_PADDING_PX,
+      freeVerticalSpacePx,
+      prevWidthPx: capturedTranscript.trim() ? monotonicWidthRef.current : 0,
+      prevLines: capturedTranscript.trim() ? monotonicLinesRef.current : 1,
+      rightEdgeLimitPx,
+      pctUnderReservePx: STEP4_PCT_UNDER_RESERVE_PX,
+      measureTextWidth,
+    });
+
+    const nextTracked: TrackedOutlineLayout = {
+      ...computed,
+      sourceTranscript: capturedTranscript,
+    };
+
+    // 2. Single Write Phase
+    monotonicWidthRef.current = nextTracked.widthPx;
+    monotonicLinesRef.current = nextTracked.lineCount;
+    appliedDisplacementRef.current = nextTracked.displacementBelowPx;
+
+    setSlotHeight((prev) => (prev === nextSlotHeight ? prev : nextSlotHeight));
+    setOutlineLayout((prev) => (isSameOutlineLayout(prev, nextTracked) ? prev : nextTracked));
+  }, [capturedTranscript, examples.length]);
+
+  const scheduleMeasureFrame = useCallback(() => {
+    if (typeof requestAnimationFrame !== "function") {
+      runOutlineMeasureFrame();
+      return;
+    }
+    cancelMeasureRaf();
+    measureRafRef.current = requestAnimationFrame(() => {
+      measureRafRef.current = null;
+      runOutlineMeasureFrame();
+    });
+  }, [cancelMeasureRaf, runOutlineMeasureFrame]);
 
   useLayoutEffect(() => {
-    recomputeMeasurements();
+    runOutlineMeasureFrame();
     if (typeof ResizeObserver === "undefined") return;
     const ro = new ResizeObserver(() => {
-      recomputeMeasurements();
+      scheduleMeasureFrame();
     });
+    if (columnRef.current) ro.observe(columnRef.current);
     if (sentencesZoneRef.current) ro.observe(sentencesZoneRef.current);
     for (const el of sentenceRefs.current) {
       if (el) ro.observe(el);
     }
     return () => ro.disconnect();
-  }, [recomputeMeasurements, swappedSentences, word, examples]);
+  }, [runOutlineMeasureFrame, scheduleMeasureFrame, swappedSentences, word, examples]);
+
+  useEffect(() => {
+    scheduleMeasureFrame();
+  }, [capturedTranscript, micPhase, matchPct, scheduleMeasureFrame]);
 
   const exitMicMode = useCallback(() => {
     clearSilenceTimer();
@@ -474,6 +724,10 @@ function WordPracticeView({
       return next;
     });
 
+    setCapturedTranscript("");
+    setMatchPct(null);
+    resetElasticOutline();
+
     const delayMs = isReducedMotionActive() ? REDUCED_MOTION_FADE_MS : SWITCH_AND_EXIT_DURATION_MS;
     transitionTimerRef.current = setTimeout(() => {
       transitionTimerRef.current = null;
@@ -486,7 +740,14 @@ function WordPracticeView({
       setMatchPct(null);
       setWordExitFadeActive(false);
     }, delayMs);
-  }, [clearSilenceTimer, clearTransitionTimer, speech, micPhase, isReducedMotionActive]);
+  }, [
+    clearSilenceTimer,
+    clearTransitionTimer,
+    speech,
+    micPhase,
+    resetElasticOutline,
+    isReducedMotionActive,
+  ]);
 
   // Global outside-press handler ONLY while mic mode is interactive (zero listeners otherwise)
   useEffect(() => {
@@ -498,7 +759,6 @@ function WordPracticeView({
       if (wordRef.current?.contains(target)) return true;
       if (sentenceRefs.current.some((el) => el?.contains(target))) return true;
       if (outlineRef.current?.contains(target)) return true;
-      if (lowFeedbackRef.current?.contains(target)) return true;
       return false;
     };
 
@@ -521,7 +781,6 @@ function WordPracticeView({
       const expectedText = target.kind === "word" ? word : (examples[target.index]?.text ?? word);
       const score = scoreSpokenTarget(expectedText, spokenText, target.kind);
       setCapturedTranscript(spokenText);
-      setLastScoredText(expectedText);
       setMatchPct(score);
       speech.stop();
 
@@ -584,7 +843,7 @@ function WordPracticeView({
         ? "word"
         : `sentence-${selectedTarget.index}`;
 
-  // Ignore speech before a target is selected; stream live transcript & restart 1500ms silence timer on every interim/final result when >= 1 word recognized.
+  // Ignore speech before a target is selected; stream live transcript & restart 1000ms silence timer on every interim/final result when >= 1 word recognized.
   useEffect(() => {
     if (micPhase !== "selected" || selectedTarget === null || matchPct !== null || sessionPaused) {
       clearSilenceTimer();
@@ -637,6 +896,7 @@ function WordPracticeView({
       setSentenceHaloAnims(initialSentenceHalos);
       setCapturedTranscript("");
       setMatchPct(null);
+      resetElasticOutline();
       speech.setTranscript("");
       void speech.start({ continuous: true });
       return;
@@ -646,6 +906,7 @@ function WordPracticeView({
     clearSilenceTimer();
     setCapturedTranscript("");
     setMatchPct(null);
+    resetElasticOutline();
     speech.setTranscript("");
     if (speech.listening) {
       speech.stop();
@@ -660,6 +921,7 @@ function WordPracticeView({
       setSelectionNonce((n) => n + 1);
       setCapturedTranscript("");
       setMatchPct(null);
+      resetElasticOutline();
       speech.setTranscript("");
       setWordHaloAnim(
         target.kind === "word"
@@ -688,7 +950,7 @@ function WordPracticeView({
         void speech.start({ continuous: true });
       }
     },
-    [examples.length, speech],
+    [examples.length, resetElasticOutline, speech],
   );
 
   const handleSelectTarget = (target: PracticeTarget) => {
@@ -703,6 +965,9 @@ function WordPracticeView({
 
     clearTransitionTimer();
     setMicPhase("switching");
+    setCapturedTranscript("");
+    setMatchPct(null);
+    resetElasticOutline();
     setWordHaloAnim((prev) => (prev === "enter" || prev === "steady" ? "leave" : "off"));
     setSentenceHaloAnims((prev) => {
       const next: Record<number, HaloAnimState> = {};
@@ -859,34 +1124,21 @@ function WordPracticeView({
   const outlineState: "drawing" | "retracting" | "exiting" =
     micPhase === "exiting" ? "exiting" : micPhase === "switching" ? "retracting" : "drawing";
 
-  // Outline width matches longest example sentence (plus horizontal padding) or container width on narrow wrapped viewports.
-  const pctReservePx = 82;
-  const hasRealWidth = zoneWidth > 0;
-  const isWrappedNarrow =
-    hasRealWidth &&
-    (maxSentenceWidth + 28 + pctReservePx >= zoneWidth || slotHeight > BASE_ROW_HEIGHT_PX + 8);
-  const availableForOutline = hasRealWidth
-    ? Math.max(180, zoneWidth - pctReservePx)
-    : OUTLINE_FALLBACK_WIDTH_PX;
-  const outlinePxWidth = hasRealWidth
-    ? isWrappedNarrow
-      ? availableForOutline
-      : Math.min(availableForOutline, Math.max(220, maxSentenceWidth + 28))
-    : OUTLINE_FALLBACK_WIDTH_PX;
+  const extraDisplacementPx = showOutline ? outlineLayout.displacementBelowPx : 0;
+  const rowsReturning = micPhase === "switching" || micPhase === "exiting" || !capturedTranscript;
+  const outlineGeometryDurationMs = rowsReturning
+    ? OUTLINE_RETURN_DURATION_MS
+    : OUTLINE_GROW_DURATION_MS;
+
+  const displayedTranscript =
+    outlineLayout.sourceTranscript === capturedTranscript
+      ? outlineLayout.visibleTranscript
+      : capturedTranscript;
 
   const { d: outlinePath, length: outlineLength } = useMemo(
-    () => buildRoundedOutlinePath(outlinePxWidth, slotHeight),
-    [outlinePxWidth, slotHeight],
+    () => buildRoundedOutlinePath(outlineLayout.widthPx, outlineLayout.heightPx),
+    [outlineLayout.widthPx, outlineLayout.heightPx],
   );
-
-  const lowPronAnalysis =
-    matchPct !== null
-      ? analyzeLowPronunciation({
-          expectedText: lastScoredText || word,
-          transcript: capturedTranscript,
-          scorePct: matchPct,
-        })
-      : null;
 
   const showWordArabicItem = Boolean(showArabic && showWordArabic && resolvedMeaningAr);
   const visibleSpeechError =
@@ -898,6 +1150,16 @@ function WordPracticeView({
       data-testid="step4-content-column"
       className="relative flex h-full min-h-0 w-full flex-col justify-center overflow-visible px-6 py-6"
     >
+      {/* Hidden offscreen measuring span matching outline transcript typography */}
+      <span
+        ref={textMeasureSpanRef}
+        aria-hidden="true"
+        data-testid="step4-transcript-measurer"
+        className="pointer-events-none invisible fixed left-0 top-0 whitespace-nowrap text-[22px] font-medium leading-[1.3]"
+      >
+        {capturedTranscript}
+      </span>
+
       <div className="dh-fade-up flex min-h-0 w-full flex-col overflow-visible">
         {/* a) Meta line + big word row + Say it control */}
         <p className="text-sm font-semibold text-[#a8a2a3]">
@@ -996,7 +1258,9 @@ function WordPracticeView({
           className="relative mt-5 w-full overflow-visible"
         >
           {examples.map((ex, i) => {
-            const visualSlot = outlineSlotIndex !== null && i >= outlineSlotIndex ? i + 1 : i;
+            const shiftedBelow = outlineSlotIndex !== null && i >= outlineSlotIndex;
+            const visualSlot = shiftedBelow ? i + 1 : i;
+            const translateYPx = visualSlot * slotHeight + (shiftedBelow ? extraDisplacementPx : 0);
             const sentenceHaloVisible =
               micInteractive &&
               (micPhase === "choosing" ||
@@ -1019,12 +1283,10 @@ function WordPracticeView({
             return (
               <div
                 key={`${clean}-ex-${i}`}
-                data-row-phase={
-                  micPhase === "switching" || micPhase === "exiting" ? "returning" : "sliding"
-                }
+                data-row-phase={rowsReturning ? "returning" : "sliding"}
                 style={{
                   height: `${slotHeight}px`,
-                  transform: `translate3d(0, ${visualSlot * slotHeight}px, 0)`,
+                  transform: `translate3d(0, ${translateYPx}px, 0)`,
                 }}
                 className="dh-step4-row absolute inset-x-0 top-0 flex items-center"
               >
@@ -1074,31 +1336,33 @@ function WordPracticeView({
           {/* c) Drawn speaking outline in the reserved row directly under the selected target */}
           {showOutline && (
             <div
-              data-row-phase={
-                micPhase === "switching" || micPhase === "exiting" ? "returning" : "sliding"
-              }
+              data-row-phase={rowsReturning ? "returning" : "sliding"}
               style={{
-                height: `${slotHeight}px`,
+                minHeight: `${slotHeight}px`,
                 transform: `translate3d(0, ${
                   (selectedTarget.kind === "word" ? 0 : selectedTarget.index + 1) * slotHeight
                 }px, 0)`,
               }}
-              className="dh-step4-row absolute inset-x-0 top-0 flex items-center"
+              className="dh-step4-row absolute inset-x-0 top-0 flex flex-col justify-start"
             >
               <div
                 data-outline-state={outlineState}
-                className="dh-outline-wrap flex h-full w-full items-center gap-4"
+                className="dh-outline-wrap flex w-full items-center gap-4"
               >
                 <div
                   ref={outlineRef}
                   data-testid="step4-speaking-outline"
                   data-outline-state={outlineState}
+                  data-line-count={outlineLayout.lineCount}
                   aria-label="Speaking outline, ready to speak"
                   style={{
-                    width: isWrappedNarrow
-                      ? `${availableForOutline}px`
-                      : `min(calc(100% - 76px), ${outlinePxWidth}px)`,
-                    height: `${slotHeight}px`,
+                    width: `${outlineLayout.widthPx}px`,
+                    height: `${outlineLayout.heightPx}px`,
+                    borderRadius: `${outlineLayout.radiusPx}px`,
+                    contain: "layout paint",
+                    transition: isReducedMotion
+                      ? "none"
+                      : `width ${outlineGeometryDurationMs}ms cubic-bezier(0.2, 0.8, 0.2, 1), height ${outlineGeometryDurationMs}ms cubic-bezier(0.2, 0.8, 0.2, 1), border-radius ${outlineGeometryDurationMs}ms cubic-bezier(0.2, 0.8, 0.2, 1)`,
                   }}
                   className="relative -ml-3.5 flex shrink-0 items-center px-3.5 sm:-ml-3.5"
                 >
@@ -1111,7 +1375,7 @@ function WordPracticeView({
                   <svg
                     key={`${selectedTargetKey}-${selectionNonce}`}
                     aria-hidden="true"
-                    viewBox={`0 0 ${outlinePxWidth} ${slotHeight}`}
+                    viewBox={`0 0 ${outlineLayout.widthPx} ${outlineLayout.heightPx}`}
                     preserveAspectRatio="none"
                     className="pointer-events-none absolute inset-0 h-full w-full overflow-visible"
                   >
@@ -1120,6 +1384,7 @@ function WordPracticeView({
                       fill="none"
                       stroke="#2fd37a"
                       strokeWidth={2}
+                      vectorEffect="non-scaling-stroke"
                       strokeDasharray={outlineLength}
                       style={{ "--dh-outline-len": String(outlineLength) } as CSSProperties}
                       className={
@@ -1131,29 +1396,55 @@ function WordPracticeView({
                   <span
                     aria-live="polite"
                     data-testid="step4-spoken-transcript"
-                    className="relative z-10 w-full break-words [overflow-wrap:anywhere] text-[22px] font-medium leading-[1.3] text-[#f4f1f0]"
+                    className="relative z-10 w-full break-words [overflow-wrap:anywhere] text-left text-[22px] font-medium leading-[1.3] text-[#f4f1f0]"
                   >
-                    {capturedTranscript}
+                    {displayedTranscript}
                   </span>
                 </div>
 
-                {matchPct !== null && (
+                {matchPct !== null && outlineLayout.pctPosition === "right" && (
                   <span
                     data-testid="step4-match-pct"
-                    className="dh-simple-tabular shrink-0 text-[22px] font-bold leading-none text-[#2fd37a]"
+                    data-pct-placement="right"
+                    className="dh-simple-tabular dh-match-pct-reveal shrink-0 text-[22px] font-bold leading-none text-[#2fd37a]"
                   >
                     {matchPct}%
                   </span>
                 )}
               </div>
+
+              {outlineLayout.pctPosition === "under" && (
+                <div
+                  style={{
+                    width: `${outlineLayout.widthPx}px`,
+                    minHeight: `${outlineLayout.pctUnderReservePx}px`,
+                  }}
+                  className="-ml-3.5 mt-1.5 flex items-center justify-end sm:-ml-3.5"
+                >
+                  {matchPct !== null && (
+                    <span
+                      data-testid="step4-match-pct"
+                      data-pct-placement="under"
+                      className="dh-simple-tabular dh-match-pct-reveal text-[22px] font-bold leading-none text-[#2fd37a]"
+                    >
+                      {matchPct}%
+                    </span>
+                  )}
+                </div>
+              )}
             </div>
           )}
         </div>
 
         {/* d) Bottom row: synonyms + conditional Arabic on left, Saved to My Words on right */}
         <div
+          ref={bottomRowRef}
           data-testid="step4-bottom-row"
-          className="mt-6 flex w-full flex-wrap items-center justify-between gap-3 sm:flex-nowrap"
+          data-row-phase={rowsReturning ? "returning" : "sliding"}
+          style={{
+            transform: `translate3d(0, ${extraDisplacementPx}px, 0)`,
+          }}
+          className="dh-step4-row mt-6 flex w-full flex-wrap items-center justify-between gap-3 sm:flex-nowrap"
         >
           <div className="flex min-w-0 flex-wrap items-center gap-x-[26px] gap-y-2">
             {synonyms.map((syn) => (
@@ -1197,45 +1488,26 @@ function WordPracticeView({
           </span>
         </div>
 
-        {/* Reserved non-shifting compact feedback / diagnostic slot below bottom row */}
-        <div className="mt-3 flex min-h-[54px] w-full items-start">
-          {lowPronAnalysis?.isLowScore ? (
-            <div
-              ref={lowFeedbackRef}
-              data-testid="pronunciation-low-feedback"
-              className="dh-simple-card flex w-full flex-wrap items-center justify-between gap-3 border-[#ffb454]/45 px-4 py-2 text-sm"
-            >
-              <p className="text-xs font-semibold text-[#ffb454]">
-                Unrecognised words:{" "}
-                <span className="font-normal text-[#f4f1f0]">
-                  {lowPronAnalysis.unrecognisedWords.join(", ")}
-                </span>
-              </p>
+        {visibleSpeechError && (
+          <div
+            style={{
+              transform: `translate3d(0, ${extraDisplacementPx}px, 0)`,
+            }}
+            className="dh-step4-row dh-simple-card mt-3 flex w-full flex-wrap items-center justify-between gap-3 border-[#ffb454]/40 px-4 py-2 text-xs text-[#ffb454]"
+          >
+            <p className="leading-relaxed">{visibleSpeechError}</p>
+            {speech.supported && (
               <button
                 type="button"
-                onClick={() => audioManager.speakText(lastScoredText || word)}
-                className="dh-simple-btn dh-simple-btn-surface min-h-[36px] px-3 text-xs text-[#2fd37a]"
+                onClick={() => void speech.retryPermission()}
+                className="dh-simple-btn dh-simple-btn-surface min-h-[36px] px-3 text-xs text-[#f4f1f0]"
               >
-                <Volume2 className="size-3.5" aria-hidden="true" />
-                <span>Play correct audio</span>
+                <RefreshCw className="size-3.5" aria-hidden="true" />
+                <span>Try again</span>
               </button>
-            </div>
-          ) : visibleSpeechError ? (
-            <div className="dh-simple-card flex w-full flex-wrap items-center justify-between gap-3 border-[#ffb454]/40 px-4 py-2 text-xs text-[#ffb454]">
-              <p className="leading-relaxed">{visibleSpeechError}</p>
-              {speech.supported && (
-                <button
-                  type="button"
-                  onClick={() => void speech.retryPermission()}
-                  className="dh-simple-btn dh-simple-btn-surface min-h-[36px] px-3 text-xs text-[#f4f1f0]"
-                >
-                  <RefreshCw className="size-3.5" aria-hidden="true" />
-                  <span>Try again</span>
-                </button>
-              )}
-            </div>
-          ) : null}
-        </div>
+            )}
+          </div>
+        )}
       </div>
     </div>
   );

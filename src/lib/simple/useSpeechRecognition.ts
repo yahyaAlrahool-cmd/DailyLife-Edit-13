@@ -13,7 +13,7 @@ import {
   notifySessionTimerActivity,
 } from "@/lib/simple/session-timer";
 
-export const SPEECH_SILENCE_MS = 1500;
+export const SPEECH_SILENCE_MS = 1000;
 
 export type MicPermissionState = "granted" | "prompt" | "denied" | "unknown";
 export type MicLifecycleState = "idle" | "listening" | "restarting" | "stopped" | "error";

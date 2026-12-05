@@ -50,8 +50,16 @@ class ResizeObserverMock {
 
 function renderWithRouter(node: ReactNode) {
   const rootRoute = createRootRoute({ component: () => <>{node}</> });
-  const indexRoute = createRoute({ getParentRoute: () => rootRoute, path: "/", component: () => null });
-  const wordsRoute = createRoute({ getParentRoute: () => rootRoute, path: "/words", component: () => null });
+  const indexRoute = createRoute({
+    getParentRoute: () => rootRoute,
+    path: "/",
+    component: () => null,
+  });
+  const wordsRoute = createRoute({
+    getParentRoute: () => rootRoute,
+    path: "/words",
+    component: () => null,
+  });
   const grammarPathRoute = createRoute({
     getParentRoute: () => rootRoute,
     path: "/learn/grammar-path",
@@ -94,7 +102,13 @@ describe("PART 3A: Plain-code explainers for every rule group, scramble, word qu
   it("Group 1 (Rules 1, 2, 4, 5): explains at least 3 wrong/right pairs per rule in plain A1/A2 English", () => {
     const group1Cases: Array<{
       ruleId: number;
-      pairs: Array<{ prompt: string; userAnswer: string; correctAnswer: string; itemType: string; expectSubstr: RegExp }>;
+      pairs: Array<{
+        prompt: string;
+        userAnswer: string;
+        correctAnswer: string;
+        itemType: string;
+        expectSubstr: RegExp;
+      }>;
     }> = [
       {
         ruleId: 1,
@@ -675,8 +689,16 @@ describe("PART 3A: Plain-code explainers for every rule group, scramble, word qu
   it("Word Quiz explainer: contrasts chosen word vs correct word in plain English (>= 3 pairs)", () => {
     const pairs = [
       { userAnswer: "kite", correctAnswer: "teacher", sentence: "My teacher reads a short story." },
-      { userAnswer: "desk", correctAnswer: "morning", sentence: "Today is my first morning at a new school." },
-      { userAnswer: "calm", correctAnswer: "smile", sentence: "My teacher smiles and gives a clear answer." },
+      {
+        userAnswer: "desk",
+        correctAnswer: "morning",
+        sentence: "Today is my first morning at a new school.",
+      },
+      {
+        userAnswer: "calm",
+        correctAnswer: "smile",
+        sentence: "My teacher smiles and gives a clear answer.",
+      },
     ];
     for (const pair of pairs) {
       const res = explainWrongAnswer({
@@ -710,7 +732,7 @@ describe("PART 3A: Plain-code explainers for every rule group, scramble, word qu
         correctAnswer: "drinks",
         wrongReasons: {
           drink: 'Use -s with "He" in Present simple.',
-          drinking: 'Need a helping verb (is) before -ing.',
+          drinking: "Need a helping verb (is) before -ing.",
         },
       },
       {
@@ -731,9 +753,9 @@ describe("PART 3A: Plain-code explainers for every rule group, scramble, word qu
     expect(validation.validItems).toHaveLength(1);
     expect(validation.rejectedCount).toBe(1);
     expect(warnSpy).toHaveBeenCalled();
-    expect(
-      getFreezeLogs().some((e: FreezeLogEntry) => e.kind === "explain:authoredRejected"),
-    ).toBe(true);
+    expect(getFreezeLogs().some((e: FreezeLogEntry) => e.kind === "explain:authoredRejected")).toBe(
+      true,
+    );
 
     const loaded = loadValidatedAuthoredGrammarItems(rawItems, MOCK_GRAMMAR_RULES);
     expect(loaded.items).toHaveLength(1);
@@ -852,8 +874,7 @@ describe("PART 3A: Plain-code explainers for every rule group, scramble, word qu
     expect(screen.queryByText(/Typing errors/i)).not.toBeInTheDocument();
   });
 
-  it("shows unrecognised words and Play correct audio button on low pronunciation (<80%) in Step 4 and Step 8", async () => {
-    const speakSpy = vi.spyOn(audioManager, "speakText").mockImplementation(() => {});
+  it("never renders Unrecognised words or Play correct audio feedback bar on low pronunciation (<80%) in Step 4 and Step 8 while still scoring", async () => {
     const lowAnalysis = analyzeLowPronunciation({
       expectedText: "teacher notebook",
       transcript: "teacher",
@@ -876,9 +897,7 @@ describe("PART 3A: Plain-code explainers for every rule group, scramble, word qu
         setTimeout(() => {
           this.onresult?.({
             resultIndex: 0,
-            results: [
-              Object.assign([{ transcript: "wrongword" }], { isFinal: true }),
-            ],
+            results: [Object.assign([{ transcript: "wrongword" }], { isFinal: true })],
           });
         }, 0);
       }
@@ -918,16 +937,15 @@ describe("PART 3A: Plain-code explainers for every rule group, scramble, word qu
       vi.advanceTimersByTime(50);
     });
     await act(async () => {
-      vi.advanceTimersByTime(1550);
+      vi.advanceTimersByTime(1050);
     });
 
-    const lowBox4 = screen.getByTestId("pronunciation-low-feedback");
-    expect(lowBox4).toHaveTextContent(/Unrecognised words:\s*school/i);
-    fireEvent.click(screen.getByRole("button", { name: /Play correct audio/i }));
-    expect(speakSpy).toHaveBeenCalledWith("school");
+    expect(screen.getByTestId("step4-match-pct")).toHaveTextContent("11%");
+    expect(screen.queryByTestId("pronunciation-low-feedback")).not.toBeInTheDocument();
+    expect(screen.queryByText(/Unrecognised words:/i)).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /Play correct audio/i })).not.toBeInTheDocument();
 
     cleanup();
-    speakSpy.mockClear();
 
     render(
       <SessionWorkspaceProvider value={{ setFooterState: () => {} }}>
@@ -949,10 +967,10 @@ describe("PART 3A: Plain-code explainers for every rule group, scramble, word qu
     });
     fireEvent.click(screen.getByRole("button", { name: /Stop recording/i }));
 
-    const lowBox8 = screen.getByTestId("speaking-unrecognised-words");
-    expect(lowBox8).toHaveTextContent(/Unrecognised words:/i);
-    fireEvent.click(screen.getByRole("button", { name: /Play correct audio/i }));
-    expect(speakSpy).toHaveBeenCalled();
+    expect(screen.getByTestId("speaking-post-stop-feedback")).toBeInTheDocument();
+    expect(screen.queryByTestId("speaking-unrecognised-words")).not.toBeInTheDocument();
+    expect(screen.queryByText(/Unrecognised words:/i)).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /Play correct audio/i })).not.toBeInTheDocument();
   });
 
   it("renders 4-part PracticeFeedbackPanel with Next/Prev review on StageStep9FinalExam Result while keeping active exam neutral", async () => {
@@ -976,7 +994,11 @@ describe("PART 3A: Plain-code explainers for every rule group, scramble, word qu
     for (let i = 0; i < 6; i += 1) {
       const firstOption = screen
         .getAllByRole("button")
-        .find((b) => /^1[A-Za-z"]/.test(b.textContent?.trim() ?? "") || /^1\s/.test(b.textContent?.trim() ?? ""));
+        .find(
+          (b) =>
+            /^1[A-Za-z"]/.test(b.textContent?.trim() ?? "") ||
+            /^1\s/.test(b.textContent?.trim() ?? ""),
+        );
       if (firstOption) {
         fireEvent.click(firstOption);
       }

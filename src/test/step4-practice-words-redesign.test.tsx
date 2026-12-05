@@ -211,7 +211,7 @@ describe("Step 4 Practice Words redesign", () => {
     expect(screen.getByTestId("step4-example-0")).toHaveTextContent("I live in a small town.");
   });
 
-  it("supports full mic mode: white word, halos, ignored pre-selection speech, outline shift, live transcript, 500ms 86% result, retry, and outside-press exit", async () => {
+  it("supports full mic mode: white word, halos, ignored pre-selection speech, outline shift, live transcript, 1000ms result, retry, and outside-press exit", async () => {
     vi.stubGlobal("SpeechRecognition", ControllableMockSpeechRecognition);
     vi.useFakeTimers();
 
@@ -303,7 +303,7 @@ describe("Step 4 Practice Words redesign", () => {
     const s2Row = screen.getByTestId("step4-example-2").parentElement as HTMLElement;
     expect(s2Row.style.transform).toBe("translate3d(0, 138px, 0)");
 
-    // Live transcript renders before 1500ms silence passes
+    // Live transcript renders before 1000ms silence passes
     await act(async () => {
       rec.emitResult("I have a small back for my books.", false);
     });
@@ -312,13 +312,13 @@ describe("Step 4 Practice Words redesign", () => {
     );
     expect(screen.queryByTestId("step4-match-pct")).not.toBeInTheDocument();
 
-    // Before 1500ms (at 1400ms), still no percentage
+    // Before 1000ms (at 900ms), still no percentage
     await act(async () => {
-      vi.advanceTimersByTime(1400);
+      vi.advanceTimersByTime(900);
     });
     expect(screen.queryByTestId("step4-match-pct")).not.toBeInTheDocument();
 
-    // After 1500ms silence -> shows 88% (7/8 tokens) and stops ripple
+    // After 1000ms silence -> shows 88% (7/8 tokens) and stops ripple
     await act(async () => {
       vi.advanceTimersByTime(150);
     });
@@ -352,7 +352,7 @@ describe("Step 4 Practice Words redesign", () => {
     const s0Row = screen.getByTestId("step4-example-0").parentElement as HTMLElement;
     expect(s0Row.style.transform).toBe("translate3d(0, 46px, 0)");
 
-    // Speak interim result on the new active instance so a 1500ms silence timer starts, then exit via outside press -> cancels timer, starts 220ms exit animation, and stops active recognition
+    // Speak interim result on the new active instance so a 1000ms silence timer starts, then exit via outside press -> cancels timer, starts 220ms exit animation, and stops active recognition
     const activeRecAfterRetry = ControllableMockSpeechRecognition.latest!;
     await act(async () => {
       activeRecAfterRetry.emitResult("small", false);
@@ -375,9 +375,9 @@ describe("Step 4 Practice Words redesign", () => {
     });
     expect(screen.queryByTestId("step4-speaking-outline")).not.toBeInTheDocument();
 
-    // Even after waiting past 1500ms, cancelled silence timer never scores
+    // Even after waiting past 1000ms, cancelled silence timer never scores
     await act(async () => {
-      vi.advanceTimersByTime(1600);
+      vi.advanceTimersByTime(1100);
     });
     expect(screen.queryByTestId("step4-match-pct")).not.toBeInTheDocument();
 
@@ -501,7 +501,7 @@ describe("Step 4 Practice Words redesign", () => {
     expect(screen.getByTestId("step4-sentences-zone").style.height).toBe("138px");
   });
 
-  it("ignores 0-word speech, resets the 1500ms silence timer on new interim/final results, and auto-restarts continuous listening on onend", async () => {
+  it("ignores 0-word speech, resets the 1000ms silence timer on new interim/final results, and auto-restarts continuous listening on onend", async () => {
     vi.stubGlobal("SpeechRecognition", ControllableMockSpeechRecognition);
     vi.useFakeTimers();
 
@@ -532,12 +532,12 @@ describe("Step 4 Practice Words redesign", () => {
     const rec = ControllableMockSpeechRecognition.latest!;
     expect(rec.continuous).toBe(true);
 
-    // 0-word / punctuation-only result never triggers scoring even after > 2000ms
+    // 0-word / punctuation-only result never triggers scoring even after > 1500ms
     await act(async () => {
       rec.emitResult("   ...   ", false);
     });
     await act(async () => {
-      vi.advanceTimersByTime(2200);
+      vi.advanceTimersByTime(1500);
     });
     expect(screen.queryByTestId("step4-match-pct")).not.toBeInTheDocument();
 
@@ -552,28 +552,28 @@ describe("Step 4 Practice Words redesign", () => {
     expect(restartedRec).not.toBe(rec);
     expect(restartedRec.continuous).toBe(true);
 
-    // First real speech result starts 1500ms countdown
+    // First real speech result starts 1000ms countdown
     await act(async () => {
       restartedRec.emitResult("I", false);
     });
     await act(async () => {
-      vi.advanceTimersByTime(1000);
+      vi.advanceTimersByTime(600);
     });
     expect(screen.queryByTestId("step4-match-pct")).not.toBeInTheDocument();
 
-    // Second result at 1000ms resets the 1500ms countdown back to 0
+    // Second result at 600ms resets the 1000ms countdown back to 0
     await act(async () => {
       restartedRec.emitResult("I live in a small town.", true);
     });
     await act(async () => {
-      vi.advanceTimersByTime(600);
+      vi.advanceTimersByTime(500);
     });
-    // Total elapsed = 1600ms since first result, only 600ms since latest -> still NOT scored
+    // Total elapsed = 1100ms since first result, only 500ms since latest -> still NOT scored
     expect(screen.queryByTestId("step4-match-pct")).not.toBeInTheDocument();
 
-    // Advance remaining 950ms (1550ms since latest result) -> scores 100%
+    // Advance remaining 550ms (1050ms since latest result) -> scores 100%
     await act(async () => {
-      vi.advanceTimersByTime(950);
+      vi.advanceTimersByTime(550);
     });
     expect(screen.getByTestId("step4-match-pct")).toHaveTextContent("100%");
   });

@@ -1,7 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Mic, MicOff, RefreshCw, Square, Volume2 } from "lucide-react";
+import { Mic, MicOff, RefreshCw, Square } from "lucide-react";
 import type { StoryPart } from "@/lib/simple/schemas";
-import { audioManager } from "@/lib/simple/audio/audio-manager";
 import { analyzeLowPronunciation } from "@/lib/simple/explain/typing-speech";
 import { formatMmSs } from "@/lib/simple/session-timer";
 import { useSpeechRecognition } from "@/lib/simple/useSpeechRecognition";
@@ -549,44 +548,11 @@ export function StageStep8FreeSpeaking({
               )}
             </div>
           ) : (
-            (() => {
-              const targetPct =
-                focusWords.length > 0
-                  ? Math.round((wordStats.usedCount / focusWords.length) * 100)
-                  : 100;
-              const lowPron = analyzeLowPronunciation({
-                expectedText: focusWords.join(" "),
-                transcript: speech.displayTranscript,
-                scorePct: wordStats.wordsCount === 0 ? 0 : targetPct,
-              });
-              return (
-                <div className="space-y-2">
-                  <p className="text-xs leading-relaxed text-[#a8a2a3]">
-                    {wordStats.wordsCount === 0
-                      ? "No spoken words were captured yet — click Start speaking or Type instead to test your answer."
-                      : `${wordStats.wordsCount} words across ${Math.max(1, wordStats.sentencesCount)} sentence${Math.max(1, wordStats.sentencesCount) === 1 ? "" : "s"} · ${wordStats.usedCount}/${focusWords.length} target words used.`}
-                  </p>
-                  {lowPron.isLowScore && lowPron.unrecognisedWords.length > 0 && (
-                    <div
-                      data-testid="speaking-unrecognised-words"
-                      className="flex flex-wrap items-center justify-between gap-2 rounded-[10px] border border-[#ffb454]/40 bg-[#0f0d0e] px-3 py-2 text-xs"
-                    >
-                      <span className="text-[#ffb454]">
-                        Unrecognised words: {lowPron.unrecognisedWords.join(", ")}
-                      </span>
-                      <button
-                        type="button"
-                        onClick={() => audioManager.speakText(lowPron.audioText)}
-                        className="dh-simple-btn dh-simple-btn-surface min-h-[34px] px-3 text-xs text-[#2fd37a]"
-                      >
-                        <Volume2 className="size-3.5" aria-hidden="true" />
-                        <span>Play correct audio</span>
-                      </button>
-                    </div>
-                  )}
-                </div>
-              );
-            })()
+            <p className="text-xs leading-relaxed text-[#a8a2a3]">
+              {wordStats.wordsCount === 0
+                ? "No spoken words were captured yet — click Start speaking or Type instead to test your answer."
+                : `${wordStats.wordsCount} words across ${Math.max(1, wordStats.sentencesCount)} sentence${Math.max(1, wordStats.sentencesCount) === 1 ? "" : "s"} · ${wordStats.usedCount}/${focusWords.length} target words used.`}
+            </p>
           )}
         </div>
       )}

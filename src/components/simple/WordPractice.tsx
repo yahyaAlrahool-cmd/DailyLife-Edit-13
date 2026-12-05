@@ -156,7 +156,6 @@ export function WordPractice({
   const [typeResetNonce, setTypeResetNonce] = useState(0);
   const [typeFocusSignal, setTypeFocusSignal] = useState(0);
   const [sayMatch, setSayMatch] = useState<number | null>(null);
-  const [sayTranscript, setSayTranscript] = useState("");
   const [quizAnswer, setQuizAnswer] = useState<{
     chosenIdx: number;
     isCorrect: boolean;
@@ -173,7 +172,6 @@ export function WordPractice({
     onFinalSegment: (segment) => {
       const score = scoreSpokenWordMatch(wordClean, segment);
       setSayMatch(score);
-      setSayTranscript(segment);
       let movedToStrong = false;
       if (savedRecord) {
         const nextRec = rateMyWordWithFsrs(savedRecord, score >= 75 ? "Good" : "Hard");
@@ -241,7 +239,6 @@ export function WordPractice({
     setTypeMatched(false);
     setTypeResetNonce((n) => n + 1);
     setSayMatch(null);
-    setSayTranscript("");
     setQuizAnswer(null);
     setLookingUpOnline(false);
     const cached = getCachedOnlineDictionaryEntry(wordClean);
@@ -341,7 +338,6 @@ export function WordPractice({
   const handleStartSayIt = async () => {
     setDrill("say");
     setSayMatch(null);
-    setSayTranscript("");
     audioManager.stop();
     await speech.start({ continuous: false });
   };
@@ -579,44 +575,9 @@ export function WordPractice({
       {drill === "say" && (
         <div className="dh-simple-card space-y-3 p-4 text-sm">
           {sayMatch !== null ? (
-            (() => {
-              const lowPron = analyzeLowPronunciation({
-                expectedText: wordClean,
-                transcript: sayTranscript,
-                scorePct: sayMatch,
-              });
-              return (
-                <div className="space-y-2">
-                  <p
-                    className={`font-semibold ${
-                      lowPron.isLowScore ? "text-[#ffb454]" : "text-[#2fd37a]"
-                    }`}
-                  >
-                    Pronunciation match: {sayMatch}%
-                  </p>
-                  {lowPron.isLowScore && (
-                    <div className="space-y-2 rounded-[10px] border border-[#ffb454]/40 bg-[#ffb454]/10 p-3 text-xs text-[#f4f1f0]">
-                      <p>
-                        Unrecognised words:{" "}
-                        <span className="font-bold text-[#ffb454]">
-                          {lowPron.unrecognisedWords.join(", ")}
-                        </span>
-                      </p>
-                      <button
-                        type="button"
-                        onClick={() =>
-                          audioManager.speakText(lowPron.audioText, settings.audioSpeed)
-                        }
-                        className="dh-simple-btn dh-simple-btn-surface min-h-[34px] px-3 text-xs"
-                      >
-                        <Volume2 className="size-3.5" aria-hidden="true" />
-                        <span>Play correct audio</span>
-                      </button>
-                    </div>
-                  )}
-                </div>
-              );
-            })()
+            <p className={`font-semibold ${sayMatch < 80 ? "text-[#ffb454]" : "text-[#2fd37a]"}`}>
+              Pronunciation match: {sayMatch}%
+            </p>
           ) : (
             <p className="text-[#a8a2a3]">
               {speech.listening
